@@ -1,0 +1,29 @@
+{
+    "name": "derived-analytics-root",
+    "private": true,
+    "version": "0.0.0",
+    "description": "Root scripts to manage the frontend from the repository root",
+    "scripts": {
+        "dev": "npm --prefix frontend run dev",
+        "frontend:dev": "npm --prefix frontend run dev",
+        "frontend:install": "npm --prefix frontend install",
+        "frontend:build": "npm --prefix frontend run build",
+        "frontend:preview": "npm --prefix frontend run preview",
+        "docs:build": "mkdocs build -f docs/mkdocs_Version5.yml",
+        "docs:serve": "mkdocs serve -f docs/mkdocs_Version5.yml -a 127.0.0.1:8001"
+    },
+    "dependencies": {
+        "@emotion/react": "^11.14.0",
+        "@emotion/styled": "^11.14.1",
+        "@fontsource/roboto": "^5.2.6",
+        "@mui/icons-material": "^7.3.1",
+        "@mui/material": "^7.3.1",
+        "@mui/x-charts": "^8.10.2",
+        "@mui/x-data-grid": "^8.10.2",
+        "@mui/x-date-pickers": "^8.10.2",
+        "@mui/x-tree-view": "^8.10.2",
+        "@tailwindcss/vite": "^4.1.12",
+        "dayjs": "^1.11.13",
+        "tailwindcss": "^4.1.12"
+    }
+}

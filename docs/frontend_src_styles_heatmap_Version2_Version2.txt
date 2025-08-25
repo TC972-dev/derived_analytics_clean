@@ -1,0 +1,3 @@
+@@
+ .toolbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
++.tabs button, .tab { min-width: 70px; }

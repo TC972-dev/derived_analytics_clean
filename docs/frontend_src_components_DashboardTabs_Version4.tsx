@@ -1,0 +1,6 @@
+// Add 'ensemble' tab
+type TabKey = "richness" | "basis" | "cms" | "diagnostics" | "ensemble";
+...
+{(["richness","basis","cms","diagnostics","ensemble"] as TabKey[]).map(...)}
+...
+{tab === "ensemble" && <EnsemblePanel />}

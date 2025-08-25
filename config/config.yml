@@ -1,0 +1,48 @@
+calibration:
+  interval_min: 10
+  
+score:
+  weights: [0.5, 0.3, 0.2]
+  epsilon: 0.03
+  rmse_ref: 0.0005
+  
+arbitrage:
+  min_noarb_score: 0.85
+  strike_grid_size: 21
+  strike_range: 2.0
+  
+jump_penalty:
+  logistic_a: 1.5
+  logistic_b: -2.0
+  
+correlation:
+  delta_threshold: 0.15
+  min_baseline_std: 0.02
+  
+confidence:
+  dispersion_threshold_bps: 5
+  
+dwell:
+  champion_flip_minutes: 10
+  
+basis:
+  z_window_days: 60
+  
+cms:
+  window_days: 30
+  
+elasticity:
+  allow_refine: true
+  
+security:
+  require_token: true
+
+sabr:
+  # SABR-specific configuration
+  max_iterations: 1000
+  tolerance: 1e-9
+  
+ssvi:
+  # SSVI-specific configuration  
+  max_iterations: 1000
+  tolerance: 1e-9

@@ -1,0 +1,239 @@
+# Docker Compose for local development and testing
+# This file provides a complete local environment for the Broker Vol application
+
+version: '3.8'
+
+services:
+  # Backend API service
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      target: development
+      args:
+        BUILD_DATE: ${BUILD_DATE:-}
+        GIT_SHA: ${GIT_SHA:-dev}
+        VERSION: ${VERSION:-dev}
+    container_name: broker-vol-backend
+    ports:
+      - "8000:8000" # API port
+      - "9090:9090" # Metrics port
+      - "5678:5678" # Debug port (optional)
+    environment:
+      - APP_ENV=development
+      - DEBUG=true
+      - LOG_LEVEL=DEBUG
+      - DATABASE_URL=sqlite:///app/data/broker_vol_dev.db
+      - CAL_ARB_ENABLED=true
+      - CAL_ARB_MODE=repair
+      - CAL_ARB_ADOPT_REPAIRED=true
+      - CAL_ARB_W_CALENDAR=0.1
+      - FEATURE_CALENDAR_API=true
+      - FEATURE_CALENDAR_REPAIR=true
+      - FEATURE_CALENDAR_SCORING=true
+      - SCHEDULER_ENABLED=true
+      - SCHEDULER_INTERVAL_MINUTES=5
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production}
+    volumes:
+      - ./src:/app/src
+      - ./migrations:/app/migrations
+      - ./tests:/app/tests
+      - ./data:/app/data
+      - ./logs:/app/logs
+    networks:
+      - broker-vol-network
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8000/api/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  # Frontend service
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: development
+      args:
+        BUILD_DATE: ${BUILD_DATE:-}
+        GIT_SHA: ${GIT_SHA:-dev}
+        VERSION: ${VERSION:-dev}
+        API_BASE_URL: http://localhost:8000
+    container_name: broker-vol-frontend
+    ports:
+      - "5173:5173" # Vite dev server
+    environment:
+      - NODE_ENV=development
+      - VITE_API_BASE_URL=http://localhost:8000
+      - VITE_DEV_MODE=true
+      - VITE_VERSION=${VERSION:-dev}
+      - VITE_GIT_SHA=${GIT_SHA:-dev}
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/public:/app/public
+      - ./frontend/index.html:/app/index.html
+      - ./frontend/package.json:/app/package.json
+      - ./frontend/vite.config.ts:/app/vite.config.ts
+      - ./frontend/tailwind.config.js:/app/tailwind.config.js
+      - ./frontend/tsconfig.json:/app/tsconfig.json
+    networks:
+      - broker-vol-network
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  # Production-like frontend (for testing)
+  frontend-prod:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: production
+      args:
+        BUILD_DATE: ${BUILD_DATE:-}
+        GIT_SHA: ${GIT_SHA:-dev}
+        VERSION: ${VERSION:-dev}
+        API_BASE_URL: http://localhost:8000
+    container_name: broker-vol-frontend-prod
+    ports:
+      - "8080:80" # Production nginx
+    environment:
+      - NODE_ENV=production
+    networks:
+      - broker-vol-network
+    depends_on:
+      - backend
+    profiles:
+      - production-test
+    restart: unless-stopped
+
+  # Database service (for testing with PostgreSQL instead of SQLite)
+  database:
+    image: postgres:15-alpine
+    container_name: broker-vol-db
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_DB=broker_vol
+      - POSTGRES_USER=broker_vol_user
+      - POSTGRES_PASSWORD=${DB_PASSWORD:-dev_password_change_me}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d
+    networks:
+      - broker-vol-network
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U broker_vol_user -d broker_vol" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    profiles:
+      - postgres
+    restart: unless-stopped
+
+  # Redis service (for caching and session storage)
+  redis:
+    image: redis:7-alpine
+    container_name: broker-vol-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-dev_redis_password}
+    volumes:
+      - redis_data:/data
+    networks:
+      - broker-vol-network
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    profiles:
+      - redis
+    restart: unless-stopped
+
+  # Monitoring stack (optional)
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: broker-vol-prometheus
+    ports:
+      - "9090:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=200h'
+      - '--web.enable-lifecycle'
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    networks:
+      - broker-vol-network
+    profiles:
+      - monitoring
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: broker-vol-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources
+    networks:
+      - broker-vol-network
+    depends_on:
+      - prometheus
+    profiles:
+      - monitoring
+    restart: unless-stopped
+
+  # Test runner service
+  test-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      target: testing
+    container_name: broker-vol-tests
+    environment:
+      - APP_ENV=testing
+      - TESTING=true
+      - DATABASE_URL=sqlite:///app/data/test.db
+      - PYTHONPATH=/app/src
+    volumes:
+      - ./src:/app/src
+      - ./tests:/app/tests
+      - ./migrations:/app/migrations
+      - ./test-results:/app/test-results
+    networks:
+      - broker-vol-network
+    profiles:
+      - testing
+    command: >
+      sh -c "
+        python -m pytest tests/ -v --cov=src --cov-report=html:/app/test-results/coverage --cov-report=term-missing --junit-xml=/app/test-results/junit.xml
+      "
+
+# Networks
+networks:
+  broker-vol-network:
+    driver: bridge
+    name: broker-vol-network
+
+# Volumes
+volumes:
+  postgres_data:
+    name: broker-vol-postgres-data
+  redis_data:
+    name: broker-vol-redis-data
+  prometheus_data:
+    name: broker-vol-prometheus-data
+  grafana_data:
+    name: broker-vol-grafana-data

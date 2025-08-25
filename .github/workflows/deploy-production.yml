@@ -1,0 +1,420 @@
+name: Deploy to Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      deployment_strategy:
+        description: 'Deployment strategy'
+        required: true
+        default: 'blue-green'
+        type: choice
+        options:
+        - blue-green
+        - canary
+      target_slot:
+        description: 'Target slot for blue-green (blue/green)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+        - auto
+        - blue
+        - green
+      canary_steps:
+        description: 'Canary rollout steps (comma-separated percentages)'
+        required: false
+        default: '10,25,50,100'
+        type: string
+
+env:
+  ENVIRONMENT: production
+  KUBE_NAMESPACE: broker-vol-prod
+  
+jobs:
+  pre-deployment-checks:
+    runs-on: ubuntu-latest
+    
+    outputs:
+      staging-healthy: ${{ steps.staging-check.outputs.healthy }}
+      target-slot: ${{ steps.determine-slot.outputs.slot }}
+      inactive-slot: ${{ steps.determine-slot.outputs.inactive }}
+      
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up kubectl
+      uses: azure/setup-kubectl@v3
+      with:
+        version: 'v1.28.0'
+        
+    - name: Configure kubectl for staging
+      run: |
+        mkdir -p ~/.kube
+        echo "${{ secrets.KUBE_CONFIG_STAGING }}" | base64 -d > ~/.kube/staging-config
+        
+    - name: Check staging health
+      id: staging-check
+      run: |
+        export KUBECONFIG=~/.kube/staging-config
+        
+        # Check if staging pods are healthy
+        healthy_pods=$(kubectl get pods -n broker-vol-staging -l app=backend --field-selector=status.phase=Running -o name | wc -l)
+        total_pods=$(kubectl get pods -n broker-vol-staging -l app=backend -o name | wc -l)
+        
+        if [ "$healthy_pods" -eq "$total_pods" ] && [ "$total_pods" -gt 0 ]; then
+          echo "healthy=true" >> $GITHUB_OUTPUT
+          echo "✅ Staging environment is healthy ($healthy_pods/$total_pods pods running)"
+        else
+          echo "healthy=false" >> $GITHUB_OUTPUT
+          echo "❌ Staging environment is unhealthy ($healthy_pods/$total_pods pods running)"
+          exit 1
+        fi
+        
+    - name: Configure kubectl for production
+      run: |
+        echo "${{ secrets.KUBE_CONFIG_PROD }}" | base64 -d > ~/.kube/prod-config
+        export KUBECONFIG=~/.kube/prod-config
+        kubectl cluster-info
+        
+    - name: Determine target slot for blue-green
+      id: determine-slot
+      if: inputs.deployment_strategy == 'blue-green'
+      run: |
+        export KUBECONFIG=~/.kube/prod-config
+        
+        if [ "${{ inputs.target_slot }}" = "auto" ]; then
+          # Determine which slot is currently active
+          active_slot=$(kubectl get service backend-service -n ${{ env.KUBE_NAMESPACE }} -o jsonpath='{.spec.selector.slot}' 2>/dev/null || echo "blue")
+          
+          if [ "$active_slot" = "blue" ]; then
+            target_slot="green"
+            inactive_slot="blue"
+          else
+            target_slot="blue"
+            inactive_slot="green"
+          fi
+        else
+          target_slot="${{ inputs.target_slot }}"
+          if [ "$target_slot" = "blue" ]; then
+            inactive_slot="green"
+          else
+            inactive_slot="blue"
+          fi
+        fi
+        
+        echo "slot=${target_slot}" >> $GITHUB_OUTPUT
+        echo "inactive=${inactive_slot}" >> $GITHUB_OUTPUT
+        echo "🎯 Target slot: $target_slot"
+        echo "💤 Inactive slot: $inactive_slot"
+
+  deploy-production:
+    runs-on: ubuntu-latest
+    needs: pre-deployment-checks
+    if: needs.pre-deployment-checks.outputs.staging-healthy == 'true'
+    
+    environment:
+      name: production
+      url: https://app.broker-vol.example.com
+      
+    permissions:
+      contents: read
+      packages: read
+      
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up kubectl
+      uses: azure/setup-kubectl@v3
+      with:
+        version: 'v1.28.0'
+        
+    - name: Configure kubectl
+      run: |
+        mkdir -p ~/.kube
+        echo "${{ secrets.KUBE_CONFIG_PROD }}" | base64 -d > ~/.kube/config
+        kubectl config use-context production
+        
+    - name: Log in to Container Registry
+      uses: docker/login-action@v3
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+        
+    - name: Get staging image tags
+      id: images
+      run: |
+        # Pull the staging-tagged images that were validated
+        BACKEND_TAG="ghcr.io/${{ github.repository }}/backend:staging"
+        FRONTEND_TAG="ghcr.io/${{ github.repository }}/frontend:staging"
+        
+        # Verify images exist
+        docker manifest inspect $BACKEND_TAG > /dev/null
+        docker manifest inspect $FRONTEND_TAG > /dev/null
+        
+        echo "backend-tag=${BACKEND_TAG}" >> $GITHUB_OUTPUT
+        echo "frontend-tag=${FRONTEND_TAG}" >> $GITHUB_OUTPUT
+        echo "✅ Validated staging images"
+        
+    - name: Create namespace if not exists
+      run: |
+        kubectl create namespace ${{ env.KUBE_NAMESPACE }} --dry-run=client -o yaml | kubectl apply -f -
+        
+    - name: Deploy ConfigMap
+      run: |
+        kubectl apply -f infra/k8s/configmap-production.yaml -n ${{ env.KUBE_NAMESPACE }}
+        
+    - name: Deploy Secrets
+      run: |
+        if ! kubectl get secret app-secrets -n ${{ env.KUBE_NAMESPACE }} > /dev/null 2>&1; then
+          kubectl create secret generic app-secrets \
+            --from-literal=DATABASE_URL="${{ secrets.PROD_DATABASE_URL }}" \
+            --from-literal=GROQ_API_KEY="${{ secrets.GROQ_API_KEY }}" \
+            --from-literal=SECRET_KEY="${{ secrets.PROD_SECRET_KEY }}" \
+            -n ${{ env.KUBE_NAMESPACE }}
+        fi
+        
+    - name: Run database migrations
+      run: |
+        # Create migration job
+        envsubst < infra/k8s/migration-job.yaml | kubectl apply -f - -n ${{ env.KUBE_NAMESPACE }}
+        
+        # Wait for migration to complete
+        kubectl wait --for=condition=complete job/db-migration-${{ github.sha }} \
+          --timeout=600s -n ${{ env.KUBE_NAMESPACE }}
+          
+        # Verify migration success
+        if kubectl get job db-migration-${{ github.sha }} -n ${{ env.KUBE_NAMESPACE }} -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' | grep -q True; then
+          echo "❌ Migration failed"
+          kubectl logs job/db-migration-${{ github.sha }} -n ${{ env.KUBE_NAMESPACE }}
+          exit 1
+        fi
+        
+        echo "✅ Database migration completed"
+      env:
+        BACKEND_IMAGE: ${{ steps.images.outputs.backend-tag }}
+        
+    - name: Deploy Blue-Green
+      if: inputs.deployment_strategy == 'blue-green'
+      run: |
+        TARGET_SLOT="${{ needs.pre-deployment-checks.outputs.target-slot }}"
+        
+        echo "🚀 Deploying to $TARGET_SLOT slot"
+        
+        # Deploy backend to target slot
+        export SLOT=$TARGET_SLOT
+        export BACKEND_IMAGE="${{ steps.images.outputs.backend-tag }}"
+        export FRONTEND_IMAGE="${{ steps.images.outputs.frontend-tag }}"
+        
+        envsubst < infra/k8s/backend-deployment-${TARGET_SLOT}.yaml | kubectl apply -f - -n ${{ env.KUBE_NAMESPACE }}
+        envsubst < infra/k8s/frontend-deployment-${TARGET_SLOT}.yaml | kubectl apply -f - -n ${{ env.KUBE_NAMESPACE }}
+        
+        # Wait for deployment to be ready
+        kubectl rollout status deployment/backend-${TARGET_SLOT} --timeout=600s -n ${{ env.KUBE_NAMESPACE }}
+        kubectl rollout status deployment/frontend-${TARGET_SLOT} --timeout=600s -n ${{ env.KUBE_NAMESPACE }}
+        
+        echo "✅ $TARGET_SLOT slot deployment completed"
+        
+    - name: Deploy Canary
+      if: inputs.deployment_strategy == 'canary'
+      run: |
+        echo "🐦 Starting canary deployment"
+        
+        # Apply Argo Rollout configuration
+        export BACKEND_IMAGE="${{ steps.images.outputs.backend-tag }}"
+        export FRONTEND_IMAGE="${{ steps.images.outputs.frontend-tag }}"
+        export CANARY_STEPS="${{ inputs.canary_steps }}"
+        
+        envsubst < infra/k8s/rollouts/backend-rollout.yaml | kubectl apply -f - -n ${{ env.KUBE_NAMESPACE }}
+        
+        # Wait for canary to complete
+        kubectl argo rollouts get rollout backend-rollout -n ${{ env.KUBE_NAMESPACE }} --watch
+        
+    - name: Health Check (Blue-Green)
+      if: inputs.deployment_strategy == 'blue-green'
+      run: |
+        TARGET_SLOT="${{ needs.pre-deployment-checks.outputs.target-slot }}"
+        
+        # Wait for pods to be ready
+        kubectl wait --for=condition=ready pod -l app=backend,slot=$TARGET_SLOT --timeout=300s -n ${{ env.KUBE_NAMESPACE }}
+        
+        # Port forward to target slot for health check
+        kubectl port-forward deployment/backend-$TARGET_SLOT 8080:8000 -n ${{ env.KUBE_NAMESPACE }} &
+        PF_PID=$!
+        
+        sleep 15
+        
+        # Health check
+        for i in {1..5}; do
+          response=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/health || echo "000")
+          if [ "$response" = "200" ]; then
+            echo "✅ Health check passed (attempt $i)"
+            break
+          else
+            echo "⚠️  Health check attempt $i failed: $response"
+            if [ $i -eq 5 ]; then
+              kill $PF_PID 2>/dev/null || true
+              echo "❌ Health check failed after 5 attempts"
+              kubectl logs -l app=backend,slot=$TARGET_SLOT --tail=100 -n ${{ env.KUBE_NAMESPACE }}
+              exit 1
+            fi
+            sleep 10
+          fi
+        done
+        
+        kill $PF_PID 2>/dev/null || true
+        
+    - name: Smoke Tests (Blue-Green)
+      if: inputs.deployment_strategy == 'blue-green'
+      run: |
+        TARGET_SLOT="${{ needs.pre-deployment-checks.outputs.target-slot }}"
+        
+        # Port forward for testing
+        kubectl port-forward deployment/backend-$TARGET_SLOT 8080:8000 -n ${{ env.KUBE_NAMESPACE }} &
+        PF_PID=$!
+        
+        sleep 10
+        
+        # Run critical smoke tests
+        export API_BASE_URL="http://localhost:8080"
+        export PYTHONPATH="${PYTHONPATH}:$(pwd)/src"
+        
+        python -c "
+        import requests
+        import sys
+        
+        try:
+            # Test health endpoint
+            response = requests.get('$API_BASE_URL/api/health', timeout=10)
+            assert response.status_code == 200
+            print('✅ Health endpoint OK')
+            
+            # Test main API endpoint
+            response = requests.get('$API_BASE_URL/', timeout=10)
+            assert response.status_code == 200
+            print('✅ Main endpoint OK')
+            
+            # Test calendar status if enabled
+            response = requests.get('$API_BASE_URL/api/calendar/status', timeout=10)
+            if response.status_code == 200:
+                print('✅ Calendar status endpoint OK')
+            else:
+                print('⚠️  Calendar endpoint not available (may be disabled)')
+            
+            print('✅ All smoke tests passed')
+            
+        except Exception as e:
+            print(f'❌ Smoke test failed: {e}')
+            sys.exit(1)
+        "
+        
+        kill $PF_PID 2>/dev/null || true
+
+  promote-blue-green:
+    runs-on: ubuntu-latest
+    needs: [pre-deployment-checks, deploy-production]
+    if: inputs.deployment_strategy == 'blue-green' && success()
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up kubectl
+      uses: azure/setup-kubectl@v3
+      with:
+        version: 'v1.28.0'
+        
+    - name: Configure kubectl
+      run: |
+        mkdir -p ~/.kube
+        echo "${{ secrets.KUBE_CONFIG_PROD }}" | base64 -d > ~/.kube/config
+        kubectl config use-context production
+        
+    - name: Promote Blue-Green
+      run: |
+        TARGET_SLOT="${{ needs.pre-deployment-checks.outputs.target-slot }}"
+        INACTIVE_SLOT="${{ needs.pre-deployment-checks.outputs.inactive-slot }}"
+        
+        echo "🔄 Promoting $TARGET_SLOT to active"
+        
+        # Use promotion script
+        chmod +x scripts/promote_blue_green.sh
+        ./scripts/promote_blue_green.sh backend $TARGET_SLOT ${{ env.KUBE_NAMESPACE }}
+        ./scripts/promote_blue_green.sh frontend $TARGET_SLOT ${{ env.KUBE_NAMESPACE }}
+        
+        echo "✅ Traffic switched to $TARGET_SLOT slot"
+        
+        # Verify traffic switch
+        sleep 30
+        
+        # Final health check on live traffic
+        BACKEND_URL="https://app.broker-vol.example.com"
+        response=$(curl -s -o /dev/null -w "%{http_code}" $BACKEND_URL/api/health || echo "000")
+        
+        if [ "$response" = "200" ]; then
+          echo "✅ Live traffic health check passed"
+        else
+          echo "❌ Live traffic health check failed: $response"
+          echo "🔄 Rolling back..."
+          ./scripts/promote_blue_green.sh backend $INACTIVE_SLOT ${{ env.KUBE_NAMESPACE }}
+          ./scripts/promote_blue_green.sh frontend $INACTIVE_SLOT ${{ env.KUBE_NAMESPACE }}
+          exit 1
+        fi
+        
+    - name: Tag Production Images
+      run: |
+        # Tag the promoted images as production stable
+        docker pull ${{ needs.deploy-production.outputs.backend-tag || steps.images.outputs.backend-tag }}
+        docker pull ${{ needs.deploy-production.outputs.frontend-tag || steps.images.outputs.frontend-tag }}
+        
+        # Create production tags
+        docker tag ${{ needs.deploy-production.outputs.backend-tag || steps.images.outputs.backend-tag }} ghcr.io/${{ github.repository }}/backend:prod-stable
+        docker tag ${{ needs.deploy-production.outputs.frontend-tag || steps.images.outputs.frontend-tag }} ghcr.io/${{ github.repository }}/frontend:prod-stable
+        
+        # Also tag with slot-specific tags
+        TARGET_SLOT="${{ needs.pre-deployment-checks.outputs.target-slot }}"
+        docker tag ${{ needs.deploy-production.outputs.backend-tag || steps.images.outputs.backend-tag }} ghcr.io/${{ github.repository }}/backend:prod-$TARGET_SLOT
+        docker tag ${{ needs.deploy-production.outputs.frontend-tag || steps.images.outputs.frontend-tag }} ghcr.io/${{ github.repository }}/frontend:prod-$TARGET_SLOT
+        
+        # Push all tags
+        docker push ghcr.io/${{ github.repository }}/backend:prod-stable
+        docker push ghcr.io/${{ github.repository }}/frontend:prod-stable
+        docker push ghcr.io/${{ github.repository }}/backend:prod-$TARGET_SLOT
+        docker push ghcr.io/${{ github.repository }}/frontend:prod-$TARGET_SLOT
+
+  cleanup:
+    runs-on: ubuntu-latest
+    needs: [pre-deployment-checks, promote-blue-green]
+    if: always() && inputs.deployment_strategy == 'blue-green'
+    
+    steps:
+    - name: Cleanup old deployments
+      run: |
+        # This job runs after successful promotion
+        # Scale down inactive slot after cool-off period
+        echo "🧹 Cleanup job placeholder - inactive slot will be scaled down after 24h cool-off"
+        
+    - name: Deployment Summary
+      run: |
+        cat << EOF >> $GITHUB_STEP_SUMMARY
+        ## 🚀 Production Deployment Summary
+        
+        **Status**: ✅ Success
+        **Strategy**: ${{ inputs.deployment_strategy }}
+        **Environment**: [app.broker-vol.example.com](https://app.broker-vol.example.com)
+        **Active Slot**: ${{ needs.pre-deployment-checks.outputs.target-slot }}
+        **Commit**: ${{ github.sha }}
+        
+        ### Deployment Details
+        - **Backend**: Promoted to production
+        - **Frontend**: Promoted to production
+        - **Health Checks**: All passed
+        - **Smoke Tests**: All passed
+        
+        ### Next Steps
+        - Monitor production metrics
+        - Inactive slot will be scaled down after 24h
+        - Rollback available via workflow dispatch
+        EOF

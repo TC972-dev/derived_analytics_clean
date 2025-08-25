@@ -1,0 +1,92 @@
+"""
+Unified smile calibration orchestrator:
+- SABR (Hagan normal)
+- SSVI
+Champion selection using composite score.
+Stores both runs; champion flagged.
+"""
+from __future__ import annotations
+import json, sqlite3, math, hashlib
+from core.config_extended import settings
+from services.sabr import calibrate_bucket as sabr_calibrate_raw, persist_sabr_run
+from services.ssvi import calibrate_ssvi
+from services.curve import forward_rate
+from core.util_maturity import parse_expiry_to_years
+import datetime
+
+def _weight_components(rmse, noarb, jump):
+    # Normalized weights (example)
+    return 0.5*rmse + 0.3*noarb + 0.2*jump
+
+def _get_prev_sabr(ccy, expiry, tenor):
+    con=sqlite3.connect(settings.DB_PATH); con.row_factory=sqlite3.Row
+    row=con.execute("""
+      SELECT params_json, id FROM smile_run
+      WHERE ccy=? AND expiry=? AND tenor=? AND model='sabr'
+      ORDER BY run_ts DESC LIMIT 1
+    """,(ccy,expiry,tenor)).fetchone()
+    con.close()
+    if not row: return None
+    pj=json.loads(row["params_json"])
+    return (row["id"], (pj["alpha"],pj["rho"],pj["nu"]))
+
+def _persist_generic(model, version, ccy, expiry, tenor, params_dict, rmse, noarb_score, jump_penalty, composite, champion, prev_run_id, scoring, input_hash):
+    con=sqlite3.connect(settings.DB_PATH)
+    now=datetime.datetime.utcnow().replace(microsecond=0).isoformat()+"Z"
+    with con:
+        con.execute("""
+          INSERT INTO smile_run (run_ts,ccy,expiry,tenor,model,model_version,params_json,rmse,noarb_score,jump_penalty,composite_score,champion,scoring_components_json,input_hash,prev_run_id)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,(now,ccy,expiry,tenor,model,version,json.dumps(params_dict),rmse,noarb_score,jump_penalty,composite,1 if champion else 0,json.dumps(scoring),input_hash,prev_run_id))
+    con.close()
+
+def calibrate_bucket_pair(ccy, expiry, tenor):
+    prev = _get_prev_sabr(ccy,expiry,tenor)
+    prev_params = prev[1] if prev else None
+    # SABR
+    sabr_res = sabr_calibrate_raw(ccy,expiry,tenor, prev_params)
+    if not sabr_res:
+        return
+    sabr_jump = sabr_res["jump"]
+    sabr_comp = _weight_components(sabr_res["rmse"], sabr_res["arb"], sabr_jump)
+    # SSVI (use synthetic 3 strikes from sabr nodes)
+    t = parse_expiry_to_years(expiry)
+    fwd = forward_rate(ccy,expiry,tenor)
+    strikes = [fwd - 0.01, fwd, fwd + 0.01]
+    vols = []
+    for k in strikes:
+        vols.append( (sabr_res["alpha"] + 0.02*(k - fwd)) )  # synthetic approximate curve for demo
+    ssvi_res = calibrate_ssvi(ccy,expiry,tenor,strikes,vols)
+    if ssvi_res:
+        ssvi_jump = 0.0  # not tracked yet
+        ssvi_comp = _weight_components(ssvi_res["rmse"], ssvi_res["noarb"], ssvi_jump)
+    else:
+        ssvi_comp = math.inf
+    # Champion
+    if ssvi_comp + 1e-9 < sabr_comp:
+        champion_model="ssvi"
+    else:
+        champion_model="sabr"
+    # Persist SABR
+    sabr_hash=hashlib.sha1(f"sabr-{ccy}-{expiry}-{tenor}-{sabr_res['alpha']}-{sabr_res['rho']}-{sabr_res['nu']}".encode()).hexdigest()
+    _persist_generic("sabr","sabr_v1.2",ccy,expiry,tenor,
+                     dict(alpha=sabr_res["alpha"],rho=sabr_res["rho"],nu=sabr_res["nu"],beta=sabr_res["beta"]),
+                     sabr_res["rmse"],sabr_res["arb"],sabr_res["jump"],sabr_comp, champion_model=="sabr",
+                     prev[0] if prev else None,
+                     dict(rmse=sabr_res["rmse"],arb=sabr_res["arb"],jump=sabr_res["jump"]),
+                     sabr_hash)
+    # Persist SSVI
+    if ssvi_res:
+        ssvi_hash=hashlib.sha1(f"ssvi-{ccy}-{expiry}-{tenor}-{ssvi_res['a']}-{ssvi_res['b']}-{ssvi_res['rho']}-{ssvi_res['m']}-{ssvi_res['sigma']}".encode()).hexdigest()
+        _persist_generic("ssvi","ssvi_v0.1",ccy,expiry,tenor,
+                        dict(a=ssvi_res["a"],b=ssvi_res["b"],rho=ssvi_res["rho"],m=ssvi_res["m"],sigma=ssvi_res["sigma"]),
+                        ssvi_res["rmse"],ssvi_res["noarb"],0.0,ssvi_comp, champion_model=="ssvi",
+                        None,
+                        dict(rmse=ssvi_res["rmse"],arb=ssvi_res["noarb"],jump=0.0),
+                        ssvi_hash)
+
+def calibrate_surface_pair():
+    for ccy in settings.CURRENCIES:
+        for expiry in settings.EXPIRIES:
+            for tenor in settings.TENORS:
+                calibrate_bucket_pair(ccy,expiry,tenor)

@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard Integration Test</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+        }
+
+        .test-section {
+            margin: 20px 0;
+            padding: 15px;
+            border: 1px solid #ccc;
+            border-radius: 5px;
+        }
+
+        .success {
+            background-color: #d4edda;
+            border-color: #c3e6cb;
+        }
+
+        .error {
+            background-color: #f8d7da;
+            border-color: #f5c6cb;
+        }
+
+        .loading {
+            background-color: #fff3cd;
+            border-color: #ffeaa7;
+        }
+
+        button {
+            padding: 10px 20px;
+            margin: 5px;
+            cursor: pointer;
+        }
+
+        pre {
+            background-color: #f8f9fa;
+            padding: 10px;
+            border-radius: 3px;
+            overflow-x: auto;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Dashboard Integration Test</h1>
+    <p>Testing connection to governance server on port 8005</p>
+
+    <div class="test-section">
+        <h3>Health Check</h3>
+        <button onclick="testHealth()">Test Health Endpoint</button>
+        <div id="health-result"></div>
+    </div>
+
+    <div class="test-section">
+        <h3>Dashboard Data Test</h3>
+        <button onclick="testDashboard()">Test Dashboard Endpoint</button>
+        <div id="dashboard-result"></div>
+    </div>
+
+    <div class="test-section">
+        <h3>Scenario Testing</h3>
+        <button onclick="testScenarios()">Test All Scenarios</button>
+        <div id="scenarios-result"></div>
+    </div>
+
+    <script>
+        const BASE_URL = 'http://localhost:8005';
+
+        async function testHealth() {
+            const resultDiv = document.getElementById('health-result');
+            resultDiv.innerHTML = '<div class="loading">Testing health endpoint...</div>';
+
+            try {
+                const response = await fetch(`${BASE_URL}/health`);
+                const data = await response.json();
+
+                if (response.ok) {
+                    resultDiv.innerHTML = `
+                        <div class="success">
+                            <h4>✅ Health Check Successful</h4>
+                            <p>Status: ${data.status}</p>
+                            <p>Service: ${data.service}</p>
+                            <p>Version: ${data.version}</p>
+                        </div>
+                    `;
+                } else {
+                    resultDiv.innerHTML = `
+                        <div class="error">
+                            <h4>❌ Health Check Failed</h4>
+                            <p>Status: ${response.status}</p>
+                        </div>
+                    `;
+                }
+            } catch (error) {
+                resultDiv.innerHTML = `
+                    <div class="error">
+                        <h4>❌ Connection Error</h4>
+                        <p>${error.message}</p>
+                    </div>
+                `;
+            }
+        }
+
+        async function testDashboard() {
+            const resultDiv = document.getElementById('dashboard-result');
+            resultDiv.innerHTML = '<div class="loading">Testing dashboard endpoint...</div>';
+
+            try {
+                const response = await fetch(`${BASE_URL}/api/dashboard/comparison-data?currency=EUR&expiry=1M&tenor=2Y&scenario=normal`);
+                const data = await response.json();
+
+                if (response.ok) {
+                    resultDiv.innerHTML = `
+                        <div class="success">
+                            <h4>✅ Dashboard Test Successful</h4>
+                            <p>SABR Model: ${data.sabr.model}</p>
+                            <p>SSVI Model: ${data.ssvi.model}</p>
+                            <p>Ensemble Model: ${data.ensemble.model}</p>
+                            <p>Divergence Level: ${data.divergence.level}</p>
+                            <details>
+                                <summary>Full Response</summary>
+                                <pre>${JSON.stringify(data, null, 2)}</pre>
+                            </details>
+                        </div>
+                    `;
+                } else {
+                    resultDiv.innerHTML = `
+                        <div class="error">
+                            <h4>❌ Dashboard Test Failed</h4>
+                            <p>Status: ${response.status}</p>
+                        </div>
+                    `;
+                }
+            } catch (error) {
+                resultDiv.innerHTML = `
+                    <div class="error">
+                        <h4>❌ Connection Error</h4>
+                        <p>${error.message}</p>
+                    </div>
+                `;
+            }
+        }
+
+        async function testScenarios() {
+            const resultDiv = document.getElementById('scenarios-result');
+            resultDiv.innerHTML = '<div class="loading">Testing all scenarios...</div>';
+
+            const scenarios = ['normal', 'stressed', 'crisis'];
+            const currencies = ['EUR', 'GBP', 'USD'];
+            let results = [];
+
+            for (const scenario of scenarios) {
+                for (const currency of currencies) {
+                    try {
+                        const response = await fetch(`${BASE_URL}/api/dashboard/comparison-data?currency=${currency}&expiry=1M&tenor=2Y&scenario=${scenario}`);
+                        if (response.ok) {
+                            results.push(`✅ ${currency} ${scenario}`);
+                        } else {
+                            results.push(`❌ ${currency} ${scenario} (${response.status})`);
+                        }
+                    } catch (error) {
+                        results.push(`❌ ${currency} ${scenario} (${error.message})`);
+                    }
+                }
+            }
+
+            resultDiv.innerHTML = `
+                <div class="success">
+                    <h4>Scenario Test Results</h4>
+                    <ul>
+                        ${results.map(r => `<li>${r}</li>`).join('')}
+                    </ul>
+                </div>
+            `;
+        }
+    </script>
+</body>
+
+</html>

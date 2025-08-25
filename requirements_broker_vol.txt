@@ -1,0 +1,22 @@
+# Broker Vol Analytics Demo Dependencies
+
+# Core FastAPI dependencies
+fastapi==0.110.0
+uvicorn[standard]==0.29.0
+pydantic==2.7.1
+
+# Background job scheduling
+APScheduler==3.10.4
+
+# Environment configuration
+python-dotenv==1.0.1
+
+# Database utilities
+sqlite-utils==3.36
+
+# Scientific computing
+numpy==1.26.4
+scipy==1.13.0
+
+# Additional utilities
+python-dateutil==2.8.2

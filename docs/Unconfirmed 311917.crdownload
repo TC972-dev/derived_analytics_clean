@@ -1,0 +1,64 @@
+import sqlite3, json
+from core.config_extended import settings
+
+def latest_smile_runs(limit=50):
+    con=sqlite3.connect(settings.DB_PATH); con.row_factory=sqlite3.Row
+    cur=con.execute("""
+      SELECT * FROM smile_run ORDER BY run_ts DESC LIMIT ?
+    """,(limit,))
+    rows=[dict(r) for r in cur.fetchall()]
+    con.close(); return rows
+
+def scorecards(limit_per_bucket=1):
+    con=sqlite3.connect(settings.DB_PATH); con.row_factory=sqlite3.Row
+    # Retrieve latest champion + challenger pairs per bucket
+    out=[]
+    for ccy in settings.CURRENCIES:
+        for expiry in settings.EXPIRIES:
+            for tenor in settings.TENORS:
+                rows=con.execute("""
+                  SELECT * FROM smile_run
+                  WHERE ccy=? AND expiry=? AND tenor=?
+                  ORDER BY run_ts DESC LIMIT 4
+                """,(ccy,expiry,tenor)).fetchall()
+                if not rows: continue
+                champions=[r for r in rows if r["champion"]==1]
+                # latest champion
+                champ = champions[0] if champions else rows[0]
+                challenger=[r for r in rows if r!=champ and r["model"]!=champ["model"]]
+                chall = challenger[0] if challenger else None
+                card=dict(
+                    ccy=ccy,expiry=expiry,tenor=tenor,
+                    champion=dict(model=champ["model"],rmse=champ["rmse"],arb=champ["noarb_score"],
+                                  jump=champ["jump_penalty"], composite=champ["composite_score"]),
+                    challenger=None
+                )
+                if chall:
+                    card["challenger"]=dict(model=chall["model"],rmse=chall["rmse"],arb=chall["noarb_score"],
+                                             jump=chall["jump_penalty"], composite=chall["composite_score"])
+                    card["score_gap"]= (chall["composite_score"] - champ["composite_score"])
+                out.append(card)
+    con.close()
+    return out
+
+def latest_basis(ccy=None, limit=50):
+    con=sqlite3.connect(settings.DB_PATH); con.row_factory=sqlite3.Row
+    if ccy:
+        cur=con.execute("""
+          SELECT * FROM basis_snapshot WHERE ccy=? ORDER BY ts DESC LIMIT ?
+        """,(ccy,limit))
+    else:
+        cur=con.execute("""
+          SELECT * FROM basis_snapshot ORDER BY ts DESC LIMIT ?
+        """,(limit,))
+    rows=[dict(r) for r in cur.fetchall()]
+    con.close(); return rows
+
+def diagnostics_summary(include_scorecards=False):
+    base = {
+        "smile_runs": latest_smile_runs(20),
+        "basis": latest_basis(limit=10)
+    }
+    if include_scorecards:
+        base["scorecards"]=scorecards()
+    return base

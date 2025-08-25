@@ -1,0 +1,232 @@
+name: Deploy to Staging
+
+on:
+  push:
+    branches: [ main ]
+  workflow_run:
+    workflows: ["CI Pipeline"]
+    types:
+      - completed
+    branches: [ main ]
+
+env:
+  ENVIRONMENT: staging
+  KUBE_NAMESPACE: broker-vol-staging
+  
+jobs:
+  deploy-staging:
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'push' }}
+    
+    environment:
+      name: staging
+      url: https://staging.broker-vol.example.com
+      
+    permissions:
+      contents: read
+      packages: read
+      
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up kubectl
+      uses: azure/setup-kubectl@v3
+      with:
+        version: 'v1.28.0'
+        
+    - name: Configure kubectl
+      run: |
+        mkdir -p ~/.kube
+        echo "${{ secrets.KUBE_CONFIG_STAGING }}" | base64 -d > ~/.kube/config
+        kubectl config use-context staging
+        
+    - name: Verify cluster connection
+      run: |
+        kubectl cluster-info
+        kubectl get nodes
+        
+    - name: Log in to Container Registry
+      uses: docker/login-action@v3
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+        
+    - name: Set image tags
+      id: tags
+      run: |
+        BACKEND_TAG="ghcr.io/${{ github.repository }}/backend:${{ github.sha }}"
+        FRONTEND_TAG="ghcr.io/${{ github.repository }}/frontend:${{ github.sha }}"
+        echo "backend-tag=${BACKEND_TAG}" >> $GITHUB_OUTPUT
+        echo "frontend-tag=${FRONTEND_TAG}" >> $GITHUB_OUTPUT
+        echo "Backend image: ${BACKEND_TAG}"
+        echo "Frontend image: ${FRONTEND_TAG}"
+        
+    - name: Create namespace if not exists
+      run: |
+        kubectl create namespace ${{ env.KUBE_NAMESPACE }} --dry-run=client -o yaml | kubectl apply -f -
+        
+    - name: Deploy ConfigMap
+      run: |
+        kubectl apply -f infra/k8s/configmap-staging.yaml -n ${{ env.KUBE_NAMESPACE }}
+        
+    - name: Deploy Secrets (if changed)
+      run: |
+        # Check if secrets exist, create if not
+        if ! kubectl get secret app-secrets -n ${{ env.KUBE_NAMESPACE }} > /dev/null 2>&1; then
+          kubectl create secret generic app-secrets \
+            --from-literal=DATABASE_URL="${{ secrets.STAGING_DATABASE_URL }}" \
+            --from-literal=GROQ_API_KEY="${{ secrets.GROQ_API_KEY }}" \
+            --from-literal=SECRET_KEY="${{ secrets.STAGING_SECRET_KEY }}" \
+            -n ${{ env.KUBE_NAMESPACE }}
+        fi
+        
+    - name: Run database migrations
+      run: |
+        # Create migration job
+        envsubst < infra/k8s/migration-job.yaml | kubectl apply -f - -n ${{ env.KUBE_NAMESPACE }}
+        
+        # Wait for migration to complete
+        kubectl wait --for=condition=complete job/db-migration-${{ github.sha }} \
+          --timeout=300s -n ${{ env.KUBE_NAMESPACE }}
+          
+        # Check migration status
+        if kubectl get job db-migration-${{ github.sha }} -n ${{ env.KUBE_NAMESPACE }} -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' | grep -q True; then
+          echo "Migration failed"
+          kubectl logs job/db-migration-${{ github.sha }} -n ${{ env.KUBE_NAMESPACE }}
+          exit 1
+        fi
+        
+        echo "Database migration completed successfully"
+      env:
+        BACKEND_IMAGE: ${{ steps.tags.outputs.backend-tag }}
+        
+    - name: Deploy Backend (Rolling Update)
+      run: |
+        # Update deployment with new image
+        envsubst < infra/k8s/backend-deployment-staging.yaml | kubectl apply -f - -n ${{ env.KUBE_NAMESPACE }}
+        
+        # Wait for rollout to complete
+        kubectl rollout status deployment/backend-staging --timeout=300s -n ${{ env.KUBE_NAMESPACE }}
+        
+        # Verify deployment
+        kubectl get pods -l app=backend -n ${{ env.KUBE_NAMESPACE }}
+      env:
+        BACKEND_IMAGE: ${{ steps.tags.outputs.backend-tag }}
+        
+    - name: Deploy Frontend (Rolling Update)
+      run: |
+        # Update deployment with new image
+        envsubst < infra/k8s/frontend-deployment-staging.yaml | kubectl apply -f - -n ${{ env.KUBE_NAMESPACE }}
+        
+        # Wait for rollout to complete
+        kubectl rollout status deployment/frontend-staging --timeout=300s -n ${{ env.KUBE_NAMESPACE }}
+        
+        # Verify deployment
+        kubectl get pods -l app=frontend -n ${{ env.KUBE_NAMESPACE }}
+      env:
+        FRONTEND_IMAGE: ${{ steps.tags.outputs.frontend-tag }}
+        
+    - name: Deploy Services and Ingress
+      run: |
+        kubectl apply -f infra/k8s/backend-service.yaml -n ${{ env.KUBE_NAMESPACE }}
+        kubectl apply -f infra/k8s/frontend-service.yaml -n ${{ env.KUBE_NAMESPACE }}
+        kubectl apply -f infra/k8s/ingress-staging.yaml -n ${{ env.KUBE_NAMESPACE }}
+        
+    - name: Health Check
+      run: |
+        # Wait for services to be ready
+        kubectl wait --for=condition=ready pod -l app=backend --timeout=120s -n ${{ env.KUBE_NAMESPACE }}
+        kubectl wait --for=condition=ready pod -l app=frontend --timeout=120s -n ${{ env.KUBE_NAMESPACE }}
+        
+        # Get service endpoints
+        BACKEND_PORT=$(kubectl get svc backend-service -n ${{ env.KUBE_NAMESPACE }} -o jsonpath='{.spec.ports[0].port}')
+        
+        # Port forward for health check
+        kubectl port-forward svc/backend-service $BACKEND_PORT:$BACKEND_PORT -n ${{ env.KUBE_NAMESPACE }} &
+        PF_PID=$!
+        
+        sleep 10
+        
+        # Health check
+        response=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:$BACKEND_PORT/api/health || echo "000")
+        
+        kill $PF_PID 2>/dev/null || true
+        
+        if [ "$response" = "200" ]; then
+          echo "✅ Health check passed"
+        else
+          echo "❌ Health check failed with status: $response"
+          kubectl logs -l app=backend --tail=50 -n ${{ env.KUBE_NAMESPACE }}
+          exit 1
+        fi
+        
+    - name: Run Integration Tests Against Staging
+      run: |
+        # Port forward for testing
+        kubectl port-forward svc/backend-service 8000:8000 -n ${{ env.KUBE_NAMESPACE }} &
+        PF_PID=$!
+        
+        sleep 10
+        
+        # Run integration tests against staging
+        export API_BASE_URL="http://localhost:8000"
+        export PYTHONPATH="${PYTHONPATH}:$(pwd)/src"
+        
+        python -m pytest tests/integration/ -v --tb=short -k "not database" || TEST_RESULT=$?
+        
+        kill $PF_PID 2>/dev/null || true
+        
+        if [ "${TEST_RESULT:-0}" -ne 0 ]; then
+          echo "❌ Integration tests failed"
+          exit 1
+        fi
+        
+        echo "✅ Integration tests passed"
+        
+    - name: Update Image Tags
+      run: |
+        # Tag successful staging images
+        docker pull ${{ steps.tags.outputs.backend-tag }}
+        docker pull ${{ steps.tags.outputs.frontend-tag }}
+        
+        docker tag ${{ steps.tags.outputs.backend-tag }} ghcr.io/${{ github.repository }}/backend:staging
+        docker tag ${{ steps.tags.outputs.frontend-tag }} ghcr.io/${{ github.repository }}/frontend:staging
+        
+        docker push ghcr.io/${{ github.repository }}/backend:staging
+        docker push ghcr.io/${{ github.repository }}/frontend:staging
+        
+    - name: Cleanup Old Deployments
+      run: |
+        # Keep last 3 migration jobs
+        kubectl get jobs -n ${{ env.KUBE_NAMESPACE }} -o name | grep db-migration | sort -r | tail -n +4 | xargs -r kubectl delete -n ${{ env.KUBE_NAMESPACE }}
+        
+    - name: Notify Success
+      run: |
+        echo "🚀 Staging deployment completed successfully!"
+        echo "Environment: https://staging.broker-vol.example.com"
+        echo "Backend image: ${{ steps.tags.outputs.backend-tag }}"
+        echo "Frontend image: ${{ steps.tags.outputs.frontend-tag }}"
+        
+    - name: Create Deployment Summary
+      run: |
+        cat << EOF >> $GITHUB_STEP_SUMMARY
+        ## 🚀 Staging Deployment Summary
+        
+        **Status**: ✅ Success
+        **Environment**: [staging.broker-vol.example.com](https://staging.broker-vol.example.com)
+        **Commit**: ${{ github.sha }}
+        **Branch**: ${{ github.ref_name }}
+        
+        ### Images Deployed
+        - **Backend**: \`${{ steps.tags.outputs.backend-tag }}\`
+        - **Frontend**: \`${{ steps.tags.outputs.frontend-tag }}\`
+        
+        ### Services Status
+        $(kubectl get pods -n ${{ env.KUBE_NAMESPACE }} -o wide)
+        
+        ### Next Steps
+        - Staging is ready for QA testing
+        - Manual approval required for production deployment
+        EOF

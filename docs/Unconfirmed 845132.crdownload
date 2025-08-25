@@ -1,0 +1,7 @@
+from services.smile_calibrator import calibrate_surface_pair
+import logging
+
+def run():
+    logging.getLogger("calibration").info("Calibration job start (SABR + SSVI)")
+    calibrate_surface_pair()
+    logging.getLogger("calibration").info("Calibration job end")

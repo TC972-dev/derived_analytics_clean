@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Epic 4 Integration Test - Working System</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background-color: #f5f5f5;
+        }
+
+        .test-section {
+            margin: 20px 0;
+            padding: 20px;
+            border: 2px solid #ccc;
+            border-radius: 8px;
+            background-color: white;
+        }
+
+        .success {
+            background-color: #d4edda;
+            border-color: #28a745;
+        }
+
+        .error {
+            background-color: #f8d7da;
+            border-color: #dc3545;
+        }
+
+        .loading {
+            background-color: #fff3cd;
+            border-color: #ffc107;
+        }
+
+        .info {
+            background-color: #d1ecf1;
+            border-color: #17a2b8;
+        }
+
+        button {
+            padding: 12px 24px;
+            margin: 8px;
+            cursor: pointer;
+            border: none;
+            border-radius: 4px;
+            font-size: 14px;
+            font-weight: bold;
+        }
+
+        .btn-primary {
+            background-color: #007bff;
+            color: white;
+        }
+
+        .btn-success {
+            background-color: #28a745;
+            color: white;
+        }
+
+        .btn-warning {
+            background-color: #ffc107;
+            color: black;
+        }
+
+        pre {
+            background-color: #f8f9fa;
+            padding: 15px;
+            border-radius: 5px;
+            overflow-x: auto;
+            border: 1px solid #e9ecef;
+        }
+
+        .status-indicator {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 8px;
+        }
+
+        .status-online {
+            background-color: #28a745;
+        }
+
+        .status-offline {
+            background-color: #dc3545;
+        }
+
+        .status-unknown {
+            background-color: #ffc107;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>🎯 Epic 4 Integration Test - Working System</h1>
+    <p><strong>Status:</strong> Testing integration between backend (port 8005) and frontend (port 5173)</p>
+
+    <div class="test-section info">
+        <h3>📊 System Status Overview</h3>
+        <div id="system-status">
+            <div><span class="status-indicator status-unknown"></span>Backend Server (Port 8005): <span
+                    id="backend-status">Testing...</span></div>
+            <div><span class="status-indicator status-unknown"></span>Frontend Server (Port 5173): <span
+                    id="frontend-status">Testing...</span></div>
+            <div><span class="status-indicator status-unknown"></span>API Integration: <span
+                    id="api-status">Testing...</span></div>
+        </div>
+    </div>
+
+    <div class="test-section">
+        <h3>🔧 Backend Health Check</h3>
+        <button class="btn-primary" onclick="testBackendHealth()">Test Backend Health</button>
+        <div id="backend-result"></div>
+    </div>
+
+    <div class="test-section">
+        <h3>🌐 Frontend Server Test</h3>
+        <button class="btn-primary" onclick="testFrontendServer()">Test Frontend Server</button>
+        <div id="frontend-result"></div>
+    </div>
+
+    <div class="test-section">
+        <h3>🔗 API Integration Test</h3>
+        <button class="btn-primary" onclick="testAPIIntegration()">Test API Integration</button>
+        <div id="api-result"></div>
+    </div>
+
+    <div class="test-section">
+        <h3>📊 Dashboard Data Test</h3>
+        <button class="btn-success" onclick="testDashboardData()">Test Dashboard Endpoint</button>
+        <div id="dashboard-result"></div>
+    </div>
+
+    <div class="test-section">
+        <h3>🎭 Scenario Testing</h3>
+        <button class="btn-warning" onclick="testAllScenarios()">Test All Scenarios</button>
+        <div id="scenarios-result"></div>
+    </div>
+
+    <div class="test-section">
+        <h3>📋 Integration Summary</h3>
+        <div id="integration-summary">
+            <p>Click the test buttons above to verify system integration...</p>
+        </div>
+    </div>
+
+    <script>
+        const BACKEND_URL = 'http://localhost:8005';
+        const FRONTEND_URL = 'http://localhost:5173';
+
+        let testResults = {
+            backend: false,
+            frontend: false,
+            api: false,
+            dashboard: false,
+            scenarios: false
+        };
+
+        function updateSystemStatus() {
+            const backendEl = document.getElementById('backend-status');
+            const frontendEl = document.getElementById('frontend-status');
+            const apiEl = document.getElementById('api-status');
+
+            backendEl.textContent = testResults.backend ? '✅ ONLINE' : '❌ OFFLINE';
+            frontendEl.textContent = testResults.frontend ? '✅ ONLINE' : '❌ OFFLINE';
+            apiEl.textContent = testResults.api ? '✅ WORKING' : '❌ FAILED';
+
+            // Update status indicators
+            document.querySelector('#backend-status').previousElementSibling.className =
+                `status-indicator ${testResults.backend ? 'status-online' : 'status-offline'}`;
+            document.querySelector('#frontend-status').previousElementSibling.className =
+                `status-indicator ${testResults.frontend ? 'status-online' : 'status-offline'}`;
+            document.querySelector('#api-status').previousElementSibling.className =
+                `status-indicator ${testResults.api ? 'status-online' : 'status-offline'}`;
+        }
+
+        function updateIntegrationSummary() {
+            const summary = document.getElementById('integration-summary');
+            const passed = Object.values(testResults).filter(Boolean).length;
+            const total = Object.keys(testResults).length;
+
+            if (passed === total) {
+                summary.innerHTML = `
+                    <div class="success">
+                        <h4>🎉 ALL TESTS PASSED - SYSTEM FULLY INTEGRATED!</h4>
+                        <p><strong>Status:</strong> ${passed}/${total} tests passed</p>
+                        <p><strong>Epic 4 Status:</strong> Ready for production demo</p>
+                        <p><strong>Next Steps:</strong> Access frontend at <a href="${FRONTEND_URL}" target="_blank">${FRONTEND_URL}</a></p>
+                    </div>
+                `;
+            } else {
+                summary.innerHTML = `
+                    <div class="error">
+                        <h4>⚠️ SOME TESTS FAILED - SYSTEM PARTIALLY INTEGRATED</h4>
+                        <p><strong>Status:</strong> ${passed}/${total} tests passed</p>
+                        <p><strong>Failed Tests:</strong> ${Object.entries(testResults).filter(([k, v]) => !v).map(([k, v]) => k).join(', ')}</p>
+                    </div>
+                `;
+            }
+        }
+
+        async function testBackendHealth() {
+            const resultDiv = document.getElementById('backend-result');
+            resultDiv.innerHTML = '<div class="loading">Testing backend health...</div>';
+
+            try {
+                const response = await fetch(`${BACKEND_URL}/health`);
+                const data = await response.json();
+
+                if (response.ok) {
+                    testResults.backend = true;
+                    resultDiv.innerHTML = `
+                        <div class="success">
+                            <h4>✅ Backend Health Check Successful</h4>
+                            <p><strong>Status:</strong> ${data.status}</p>
+                            <p><strong>Service:</strong> ${data.service}</p>
+                            <p><strong>Version:</strong> ${data.version}</p>
+                            <p><strong>Response Time:</strong> ${Date.now() - data.timestamp}ms</p>
+                        </div>
+                    `;
+                } else {
+                    testResults.backend = false;
+                    resultDiv.innerHTML = `
+                        <div class="error">
+                            <h4>❌ Backend Health Check Failed</h4>
+                            <p><strong>Status:</strong> ${response.status}</p>
+                            <p><strong>Error:</strong> ${data.detail || 'Unknown error'}</p>
+                        </div>
+                    `;
+                }
+            } catch (error) {
+                testResults.backend = false;
+                resultDiv.innerHTML = `
+                    <div class="error">
+                        <h4>❌ Backend Connection Error</h4>
+                        <p><strong>Error:</strong> ${error.message}</p>
+                        <p><strong>URL:</strong> ${BACKEND_URL}/health</p>
+                    </div>
+                `;
+            }
+
+            updateSystemStatus();
+            updateIntegrationSummary();
+        }
+
+        async function testFrontendServer() {
+            const resultDiv = document.getElementById('frontend-result');
+            resultDiv.innerHTML = '<div class="loading">Testing frontend server...</div>';
+
+            try {
+                const response = await fetch(`${FRONTEND_URL}`);
+
+                if (response.ok) {
+                    testResults.frontend = true;
+                    resultDiv.innerHTML = `
+                        <div class="success">
+                            <h4>✅ Frontend Server Test Successful</h4>
+                            <p><strong>Status:</strong> ${response.status} OK</p>
+                            <p><strong>URL:</strong> <a href="${FRONTEND_URL}" target="_blank">${FRONTEND_URL}</a></p>
+                            <p><strong>Content Type:</strong> ${response.headers.get('content-type')}</p>
+                            <p><strong>Server:</strong> Frontend development server (Vite)</p>
+                        </div>
+                    `;
+                } else {
+                    testResults.frontend = false;
+                    resultDiv.innerHTML = `
+                        <div class="error">
+                            <h4>❌ Frontend Server Test Failed</h4>
+                            <p><strong>Status:</strong> ${response.status}</p>
+                            <p><strong>URL:</strong> ${FRONTEND_URL}</p>
+                        </div>
+                    `;
+                }
+            } catch (error) {
+                testResults.frontend = false;
+                resultDiv.innerHTML = `
+                    <div class="error">
+                        <h4>❌ Frontend Connection Error</h4>
+                        <p><strong>Error:</strong> ${error.message}</p>
+                        <p><strong>URL:</strong> ${FRONTEND_URL}</p>
+                        <p><strong>Troubleshooting:</strong> Make sure 'npm run dev' is running in the frontend directory</p>
+                    </div>
+                `;
+            }
+
+            updateSystemStatus();
+            updateIntegrationSummary();
+        }
+
+        async function testAPIIntegration() {
+            const resultDiv = document.getElementById('api-result');
+            resultDiv.innerHTML = '<div class="loading">Testing API integration...</div>';
+
+            try {
+                // Test both backend and frontend are accessible
+                const backendResponse = await fetch(`${BACKEND_URL}/health`);
+                const frontendResponse = await fetch(`${FRONTEND_URL}`);
+
+                if (backendResponse.ok && frontendResponse.ok) {
+                    testResults.api = true;
+                    resultDiv.innerHTML = `
+                        <div class="success">
+                            <h4>✅ API Integration Test Successful</h4>
+                            <p><strong>Backend:</strong> ✅ Accessible on port 8005</p>
+                            <p><strong>Frontend:</strong> ✅ Accessible on port 5173</p>
+                            <p><strong>Integration:</strong> ✅ Both servers responding</p>
+                            <p><strong>Next Step:</strong> Test dashboard data endpoint</p>
+                        </div>
+                    `;
+                } else {
+                    testResults.api = false;
+                    resultDiv.innerHTML = `
+                        <div class="error">
+                            <h4>❌ API Integration Test Failed</h4>
+                            <p><strong>Backend:</strong> ${backendResponse.ok ? '✅' : '❌'} Port 8005</p>
+                            <p><strong>Frontend:</strong> ${frontendResponse.ok ? '✅' : '❌'} Port 5173</p>
+                        </div>
+                    `;
+                }
+            } catch (error) {
+                testResults.api = false;
+                resultDiv.innerHTML = `
+                    <div class="error">
+                        <h4>❌ API Integration Test Error</h4>
+                        <p><strong>Error:</strong> ${error.message}</p>
+                    </div>
+                `;
+            }
+
+            updateSystemStatus();
+            updateIntegrationSummary();
+        }
+
+        async function testDashboardData() {
+            const resultDiv = document.getElementById('dashboard-result');
+            resultDiv.innerHTML = '<div class="loading">Testing dashboard data endpoint...</div>';
+
+            try {
+                const response = await fetch(
+                    `${BACKEND_URL}/api/dashboard/comparison-data?currency=EUR&expiry=1M&tenor=2Y&scenario=normal`
+                );
+
+                if (response.ok) {
+                    const data = await response.json();
+                    testResults.dashboard = true;
+                    resultDiv.innerHTML = `
+                        <div class="success">
+                            <h4>✅ Dashboard Data Test Successful</h4>
+                            <p><strong>SABR Model:</strong> ${data.sabr.model}</p>
+                            <p><strong>SSVI Model:</strong> ${data.ssvi.model}</p>
+                            <p><strong>Ensemble Model:</strong> ${data.ensemble.model}</p>
+                            <p><strong>Divergence Level:</strong> ${data.divergence.level}</p>
+                            <p><strong>Processing Time:</strong> ${data.processing_time_ms}ms</p>
+                            <details>
+                                <summary>Full Response Data</summary>
+                                <pre>${JSON.stringify(data, null, 2)}</pre>
+                            </details>
+                        </div>
+                    `;
+                } else {
+                    testResults.dashboard = false;
+                    resultDiv.innerHTML = `
+                        <div class="error">
+                            <h4>❌ Dashboard Data Test Failed</h4>
+                            <p><strong>Status:</strong> ${response.status}</p>
+                            <p><strong>Error:</strong> ${response.statusText}</p>
+                        </div>
+                    `;
+                }
+            } catch (error) {
+                testResults.dashboard = false;
+                resultDiv.innerHTML = `
+                    <div class="error">
+                        <h4>❌ Dashboard Data Test Error</h4>
+                        <p><strong>Error:</strong> ${error.message}</p>
+                    </div>
+                `;
+            }
+
+            updateIntegrationSummary();
+        }
+
+        async function testAllScenarios() {
+            const resultDiv = document.getElementById('scenarios-result');
+            resultDiv.innerHTML = '<div class="loading">Testing all scenarios...</div>';
+
+            const scenarios = ['normal', 'stressed', 'crisis'];
+            const currencies = ['EUR', 'GBP', 'USD'];
+            let results = [];
+            let passed = 0;
+            let total = 0;
+
+            for (const scenario of scenarios) {
+                for (const currency of currencies) {
+                    total++;
+                    try {
+                        const response = await fetch(
+                            `${BACKEND_URL}/api/dashboard/comparison-data?currency=${currency}&expiry=1M&tenor=2Y&scenario=${scenario}`
+                        );
+                        if (response.ok) {
+                            results.push(`✅ ${currency} ${scenario}`);
+                            passed++;
+                        } else {
+                            results.push(`❌ ${currency} ${scenario} (${response.status})`);
+                        }
+                    } catch (error) {
+                        results.push(`❌ ${currency} ${scenario} (${error.message})`);
+                    }
+                }
+            }
+
+            testResults.scenarios = (passed === total);
+
+            resultDiv.innerHTML = `
+                <div class="${testResults.scenarios ? 'success' : 'error'}">
+                    <h4>${testResults.scenarios ? '✅' : '❌'} Scenario Test Results</h4>
+                    <p><strong>Status:</strong> ${passed}/${total} scenarios passed</p>
+                    <p><strong>Success Rate:</strong> ${((passed / total) * 100).toFixed(1)}%</p>
+                    <details>
+                        <summary>Individual Test Results</summary>
+                        <ul>
+                            ${results.map(r => `<li>${r}</li>`).join('')}
+                        </ul>
+                    </details>
+                </div>
+            `;
+
+            updateIntegrationSummary();
+        }
+
+        // Auto-run basic tests on page load
+        window.addEventListener('load', async () => {
+            console.log('🚀 Starting Epic 4 Integration Tests...');
+            await testBackendHealth();
+            await testFrontendServer();
+            await testAPIIntegration();
+        });
+    </script>
+</body>
+
+</html>
